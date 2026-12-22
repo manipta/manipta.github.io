@@ -179,7 +179,7 @@
   <header>
     <div class="badge">📋 Legal</div>
     <h1>Privacy Policy</h1>
-    <p class="subtitle">Canvas by ManiWare &nbsp;·&nbsp; Last updated: May 12, 2025</p>
+    <p class="subtitle">Canvas by ManiWare &nbsp;·&nbsp; Last updated: December 22, 2026</p>
   </header>
 
   <main>
@@ -200,8 +200,12 @@
       <h2><span class="icon">📦</span> Data We Collect</h2>
       <p>Canvas by ManiWare is designed to be privacy-first. Here is exactly what we collect:</p>
       <ul>
-        <li><strong>Drawing data &amp; settings</strong> — Stored locally on your device only. We never upload your
-          canvas content to any server.</li>
+        <li><strong>Drawing data &amp; settings</strong> — Solo drawings are stored locally on your device only and
+          are never uploaded.</li>
+        <li><strong>Draw with Friend</strong> — When you play a round, your drawing is sent to the friend in your room.
+          It travels directly between your devices where possible, and otherwise passes through our connection server,
+          which does not store it. The server also handles room codes and connection details such as IP addresses while
+          the room is open.</li>
         <li><strong>Ad interaction data</strong> — Collected by Google AdMob when you view banner or rewarded ads (see
           Advertising section below).</li>
       </ul>
@@ -215,24 +219,21 @@
       <h2><span class="icon">💾</span> Local Storage</h2>
       <p>
         All canvas pages, undo history, colour palettes, brush settings, and board configurations
-        are saved locally on your device using <strong>Capacitor Preferences</strong> (backed by
-        Android SharedPreferences). This data never leaves your device and is not accessible to us.
-      </p>
-      <p>
-        Ad-free timer progress is stored locally using <strong>Secure Storage</strong> so your
-        rewarded time persists between sessions.
+        are saved locally in the app's private storage on your device. This data is not accessible to us.
       </p>
     </section>
 
     <section>
       <h2><span class="icon">📢</span> Advertising (Google AdMob)</h2>
       <p>
-        Canvas by ManiWare uses <strong>Google AdMob</strong> to display banner ads and rewarded
-        video ads. AdMob may collect and use data to serve personalised or non-personalised
-        advertisements. This includes:
+        Canvas by ManiWare uses <strong>Google AdMob</strong> to display banner and rewarded
+        video ads. From version 1.8, we ask AdMob to treat every ad request as child-directed, so ads are not personalised
+        and are limited to content suitable for general audiences. Earlier versions may show personalised ads and
+        use your Advertising ID, so please update the app. In all versions, AdMob may collect data to deliver
+        ads, measure them and prevent fraud. This can include:
       </p>
       <ul>
-        <li>Device identifiers (e.g. Advertising ID)</li>
+        <li>Device or app identifiers</li>
         <li>IP address and general location (country/region)</li>
         <li>Device model, OS version, and language settings</li>
         <li>Ad interaction events (views, clicks, reward earned)</li>
@@ -257,13 +258,8 @@
     <section>
       <h2><span class="icon">🔒</span> Data Security</h2>
       <p>
-        Since your drawing data is stored entirely on your device and we do not operate servers
-        that receive your personal data, there is no server-side risk of a data breach involving
-        your content.
-      </p>
-      <p>
-        We use Secure Storage for sensitive preferences (such as ad-free timer state) which is
-        encrypted on your device.
+        Solo drawings stay on your device. Drawings shared in Draw with Friend are encrypted in transit and
+        are not kept on our server.
       </p>
     </section>
 
@@ -271,8 +267,8 @@
       <h2><span class="icon">👶</span> Children's Privacy</h2>
       <p>
         Canvas by ManiWare does not knowingly collect personal information from children under
-        the age of 13. The app is intended for general audiences and is suitable for use in
-        educational settings.
+        the age of 13. The app is suitable for all ages, and from version 1.8 all ads are
+        requested as child-directed.
       </p>
       <p>
         If you believe a child has provided personal information through the app, please contact
