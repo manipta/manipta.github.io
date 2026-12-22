@@ -70,6 +70,7 @@ const REJOIN_TIMEOUT_MS = 8000;
 const PONG_TIMEOUT_MS = 4000;
 // Messages sent while a connection is dying are lost, so repeat them until answered
 const RESEND_INTERVAL_MS = 2000;
+const PLAY_AGAIN_INVITE_MS = 60 * 1000;
 
 const formatTime = (ms: number) => {
   const total = Math.max(0, Math.ceil(ms / 1000));
@@ -140,6 +141,7 @@ const DrawingRoom = () => {
 
   const [localWantPlayAgain, setLocalWantPlayAgain] = useState(false);
   const [remoteWantPlayAgain, setRemoteWantPlayAgain] = useState(false);
+  const [isRoomClosed, setIsRoomClosed] = useState(false);
   const [countdown, setCountdown] = useState<number | null>(null);
 
   const screenRef = useRef(screen);
@@ -171,6 +173,8 @@ const DrawingRoom = () => {
   const connectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const clockOffsetRef = useRef(0);
   const roomRequestPendingRef = useRef(false);
+  const isRestartingRef = useRef(false);
+  const inviteTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const pendingCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
   const submitRef = useRef<() => void>(() => {});
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -209,6 +213,19 @@ const DrawingRoom = () => {
         return;
       }
 
+      // After Play Again, late messages about the previous room must not bring it back
+      const isEntering =
+        message.type === "room-created" || message.type === "room-joined";
+      const messageRoomId = message.room?.roomId ?? message.roomId;
+      if (
+        !isEntering &&
+        messageRoomId &&
+        roomRef.current &&
+        messageRoomId !== roomRef.current.roomId
+      ) {
+        return;
+      }
+
       if (message.type === "error") {
         setError(message.error || "Unexpected server error");
         roomRequestPendingRef.current = false;
@@ -216,7 +233,13 @@ const DrawingRoom = () => {
         setIsJoiningRoom(false);
       }
 
-      if (message.type === "room-created" || message.type === "room-joined") {
+      if (isEntering) {
+        if (isRestartingRef.current && roomRef.current) {
+          isRestartingRef.current = false;
+          inviteToNewRoom(roomRef.current.roomId, message.room.roomId);
+        }
+        // Anything kept from the previous round could start or end this one
+        resetLocalState();
         setError("");
         setIsCreatingRoom(false);
         setIsJoiningRoom(false);
@@ -234,6 +257,7 @@ const DrawingRoom = () => {
         setError("");
         setRoom(message.room);
         roomRef.current = message.room;
+        if (isRestartingRef.current) executePlayAgain();
 
         if (message.room.status === "active") {
           const isStillWaiting =
@@ -341,7 +365,14 @@ const DrawingRoom = () => {
     roomRef.current = null;
     rejoinAttemptsRef.current = 0;
     if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
-    if (screenRef.current === "reveal") return;
+    isRestartingRef.current = false;
+    if (screenRef.current === "reveal") {
+      setLocalWantPlayAgain(false);
+      setRemoteWantPlayAgain(false);
+      setIsRoomClosed(true);
+      setError(reason);
+      return;
+    }
     resetLocalState();
     setRoom(null);
     setPlayerId(null);
@@ -371,7 +402,7 @@ const DrawingRoom = () => {
     }
     // Being offline in the background must not use up the attempts
     if (document.visibilityState === "visible") rejoinAttemptsRef.current++;
-    if (screenRef.current !== "reveal") setError("Reconnecting...");
+    setError("Reconnecting...");
     const ws = connectSignal();
     setTimeout(() => {
       if (socketRef.current === ws && ws.readyState === WebSocket.CONNECTING) {
@@ -422,22 +453,28 @@ const DrawingRoom = () => {
     socketRef.current.send(JSON.stringify(payload));
   };
 
+  const relayPeerMessage = (
+    message: WireMessage,
+    roomId = roomRef.current?.roomId,
+  ) => {
+    const from = playerIdRef.current;
+    if (!roomId || !from) return;
+    sendSignalEvent({
+      type: "signal",
+      roomId,
+      from,
+      to: getPeerId(from),
+      signal: { type: "peer-message", message },
+    });
+  };
+
   const sendPeerMessage = (message: WireMessage) => {
     if (dataChannelRef.current?.readyState === "open") {
       dataChannelRef.current.send(JSON.stringify(message));
       return;
     }
     // Some mobile networks block direct connections, so go through the server instead
-    const currentRoom = roomRef.current;
-    const from = playerIdRef.current;
-    if (!currentRoom || !from) return;
-    sendSignalEvent({
-      type: "signal",
-      roomId: currentRoom.roomId,
-      from,
-      to: getPeerId(from),
-      signal: { type: "peer-message", message },
-    });
+    relayPeerMessage(message);
   };
 
   const handlePeerMessage = (message: WireMessage) => {
@@ -450,12 +487,16 @@ const DrawingRoom = () => {
     if (message.type === "timer-sync") {
       setRoom((prev) => (prev ? { ...prev, startAt: message.startAt } : prev));
     }
-    if (message.type === "want-play-again") {
+    if (message.type === "want-play-again" && screenRef.current === "reveal") {
       setRemoteWantPlayAgain(true);
     }
     if (message.type === "play-again") {
+      // The invite repeats until it is answered
+      const isAnswered =
+        roomRequestPendingRef.current ||
+        roomRef.current?.roomId === message.roomId;
+      if (isAnswered) return;
       // Guest automatically joins the new room created by host
-      resetLocalState();
       setRoomCodeInput(message.roomId);
       requestRoom({ type: "join-room", roomId: message.roomId });
     }
@@ -464,10 +505,12 @@ const DrawingRoom = () => {
   const attachDataChannel = (channel: RTCDataChannel) => {
     dataChannelRef.current = channel;
     channel.onmessage = (event) => {
+      if (dataChannelRef.current !== channel) return; // From the previous round
       const message: WireMessage | null = parseMessage(event.data);
       if (message) handlePeerMessage(message);
     };
     channel.onopen = () => {
+      if (dataChannelRef.current !== channel) return;
       if (roomRef.current?.startAt)
         sendPeerMessage({
           type: "timer-sync",
@@ -642,14 +685,18 @@ const DrawingRoom = () => {
     setRemoteWantPlayAgain(false);
     setLocalDrawing("");
     setRemoteDrawing("");
+    setIsRoomClosed(false);
     setTimerExpired(false);
     setCountdown(null);
     localDrawingRef.current = "";
     dataChannelRef.current = null;
     pendingCandidatesRef.current = [];
-    if (pcRef.current) {
-      pcRef.current.close();
+    const pc = pcRef.current;
+    if (pc) {
       pcRef.current = null;
+      pc.onicecandidate = null;
+      // Let the last direct message leave first
+      setTimeout(() => pc.close(), 200);
     }
   };
 
@@ -664,35 +711,49 @@ const DrawingRoom = () => {
     }
   }, [localWantPlayAgain, remoteWantPlayAgain, playerId]);
 
+  // The friend may be offline for a moment, so keep asking until they answer
+  useEffect(() => {
+    if (!localWantPlayAgain || screen !== "reveal") return;
+    const timer = setInterval(
+      () => relayPeerMessage({ type: "want-play-again" }),
+      RESEND_INTERVAL_MS,
+    );
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [localWantPlayAgain, screen]);
+
+  /** Creates the next room. If the connection drops first, it runs again on return. */
   const executePlayAgain = () => {
-    // Reset ready states immediately to prevent auto-start race condition
-    setLocalReady(false);
-    setRemoteReady(false);
-    setLocalWantPlayAgain(false);
-    setRemoteWantPlayAgain(false);
-
+    isRestartingRef.current = true;
     const ws = connectSignal();
-    const sendCreate = () => ws.send(JSON.stringify({ type: "create-room" }));
+    whenOpen(ws, () => ws.send(JSON.stringify({ type: "create-room" })));
+  };
 
-    // Override the onmessage temporarily to catch the new room and send it to the guest
-    const originalOnMessage = ws.onmessage;
-    ws.onmessage = async (event) => {
-      const message = parseMessage(event.data);
-      if (message?.type === "room-created") {
-        sendPeerMessage({ type: "play-again", roomId: message.room.roomId });
+  /** Repeats the new room code in the old room until the friend has moved over. */
+  const inviteToNewRoom = (oldRoomId: string, newRoomId: string) => {
+    const invite: WireMessage = { type: "play-again", roomId: newRoomId };
+    sendPeerMessage(invite);
 
-        // Wait a brief moment to ensure the data channel message goes out before we destroy pcRef
-        setTimeout(() => {
-          resetLocalState();
-          ws.onmessage = originalOnMessage;
-        }, 200);
-      }
-      if (originalOnMessage) {
-        originalOnMessage.bind(ws)(event);
-      }
-    };
+    const startedAt = Date.now();
+    if (inviteTimerRef.current) clearInterval(inviteTimerRef.current);
+    const timer = setInterval(() => {
+      const current = roomRef.current;
+      const isDone =
+        current?.roomId !== newRoomId ||
+        current.players.length === 2 ||
+        Date.now() - startedAt > PLAY_AGAIN_INVITE_MS;
+      if (isDone) clearInterval(timer);
+      else relayPeerMessage(invite, oldRoomId);
+    }, RESEND_INTERVAL_MS);
+    inviteTimerRef.current = timer;
+  };
 
-    whenOpen(ws, sendCreate);
+  const returnToLobby = () => {
+    resetLocalState();
+    setRoom(null);
+    setPlayerId(null);
+    setError("");
+    setScreen("lobby");
   };
 
   const addImageToPdf = (
@@ -900,14 +961,19 @@ const DrawingRoom = () => {
     if (!room?.startAt || room.durationSeconds === null) return;
 
     const tick = () => {
+      // A last tick can run after moving to the next room, and must not end that round
+      if (roomRef.current?.startAt !== room.startAt) return;
       const endAt = room.startAt! + room.durationSeconds! * 1000;
       const remaining = endAt - (Date.now() + clockOffsetRef.current);
       setTimerRemainingMs(remaining);
-      if (remaining <= 0) setTimerExpired(true);
+      if (remaining <= 0) {
+        clearInterval(interval);
+        setTimerExpired(true);
+      }
     };
 
-    tick();
     const interval = setInterval(tick, 250);
+    tick();
     return () => clearInterval(interval);
   }, [room?.startAt, room?.durationSeconds]);
 
@@ -946,6 +1012,14 @@ const DrawingRoom = () => {
       if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
       if (connectTimerRef.current) clearTimeout(connectTimerRef.current);
       if (pingIntervalRef.current) clearInterval(pingIntervalRef.current);
+      if (inviteTimerRef.current) clearInterval(inviteTimerRef.current);
+      if (roomRef.current) {
+        // Tell the friend now instead of after the reconnect grace period
+        sendSignalEvent({
+          type: "leave-room",
+          roomId: roomRef.current.roomId,
+        });
+      }
       socketRef.current?.close();
       pcRef.current?.close();
     };
@@ -1481,25 +1555,35 @@ const DrawingRoom = () => {
                       {isGeneratingPdf ? "Generating..." : "Save PDF"}
                     </button>
 
-                    <button
-                      onClick={handlePlayAgainClick}
-                      disabled={localWantPlayAgain}
-                      className={`flex items-center gap-2 px-6 py-3 rounded-lg font-bold transition-all shadow-lg ${
-                        localWantPlayAgain
-                          ? "bg-emerald-900 text-emerald-300 cursor-default shadow-none"
-                          : "bg-emerald-600 hover:bg-emerald-500 text-white"
-                      }`}
-                    >
-                      {localWantPlayAgain ? (
-                        <MdCheck size={20} />
-                      ) : (
+                    {isRoomClosed ? (
+                      <button
+                        onClick={returnToLobby}
+                        className="flex items-center gap-2 px-6 py-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold transition-all shadow-lg"
+                      >
                         <MdReplay size={20} />
-                      )}
-                      {localWantPlayAgain
-                        ? "Waiting for friend..."
-                        : "Play Again"}
-                    </button>
-                    
+                        New Room
+                      </button>
+                    ) : (
+                      <button
+                        onClick={handlePlayAgainClick}
+                        disabled={localWantPlayAgain}
+                        className={`flex items-center gap-2 px-6 py-3 rounded-lg font-bold transition-all shadow-lg ${
+                          localWantPlayAgain
+                            ? "bg-emerald-900 text-emerald-300 cursor-default shadow-none"
+                            : "bg-emerald-600 hover:bg-emerald-500 text-white"
+                        }`}
+                      >
+                        {localWantPlayAgain ? (
+                          <MdCheck size={20} />
+                        ) : (
+                          <MdReplay size={20} />
+                        )}
+                        {localWantPlayAgain
+                          ? "Waiting for friend..."
+                          : "Play Again"}
+                      </button>
+                    )}
+
                     {remoteWantPlayAgain && (
                       <div className="absolute -top-12 left-1/2 -translate-x-1/2 whitespace-nowrap bg-indigo-600/90 text-white px-4 py-2 rounded-lg font-bold shadow-lg animate-bounce text-sm sm:text-base border border-indigo-400/50">
                         Friend wants to play again!
