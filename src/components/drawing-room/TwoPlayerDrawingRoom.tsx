@@ -27,6 +27,7 @@ import { Dialog } from "@capacitor/dialog";
 import { useSettings } from "../../services/providers/SettingsProvider";
 import { formatTimestamp, savePdf } from "../../services/pdfFile";
 import { useBackHandler } from "../../services/backButton";
+import { shareText } from "../../services/shareText";
 
 type PlayerId = "host" | "guest";
 type Screen = "lobby" | "waiting" | "prompt" | "drawing" | "reveal";
@@ -57,10 +58,18 @@ const SIGNAL_URL = (
   "wss://signaling-server-8qvf.onrender.com"
 ).replace(/^http/, "ws");
 
+const PLAY_STORE_URL =
+  "https://play.google.com/store/apps/details?id=com.maniware.canvas";
+
 // A sleeping server can take most of a minute to start
 const CONNECT_TIMEOUT_MS = 60 * 1000;
 const MAX_REJOIN_ATTEMPTS = 8;
 const REJOIN_DELAY_MS = 1500;
+// Connections started around the time Android suspends the app can hang for good
+const REJOIN_TIMEOUT_MS = 8000;
+const PONG_TIMEOUT_MS = 4000;
+// Messages sent while a connection is dying are lost, so repeat them until answered
+const RESEND_INTERVAL_MS = 2000;
 
 const formatTime = (ms: number) => {
   const total = Math.max(0, Math.ceil(ms / 1000));
@@ -112,6 +121,8 @@ const DrawingRoom = () => {
 
   const [screen, setScreen] = useState<Screen>("lobby");
   const [roomCodeInput, setRoomCodeInput] = useState("");
+  const isSharingRef = useRef(false);
+  const lastMessageAtRef = useRef(0);
   const [room, setRoom] = useState<RoomState | null>(null);
   const [playerId, setPlayerId] = useState<PlayerId | null>(null);
   const [error, setError] = useState("");
@@ -190,6 +201,7 @@ const DrawingRoom = () => {
     };
 
     ws.onmessage = async (event) => {
+      lastMessageAtRef.current = Date.now();
       const message = parseMessage(event.data);
       if (!message) return;
 
@@ -222,6 +234,27 @@ const DrawingRoom = () => {
         setError("");
         setRoom(message.room);
         roomRef.current = message.room;
+
+        if (message.room.status === "active") {
+          const isStillWaiting =
+            screenRef.current === "waiting" || screenRef.current === "prompt";
+          if (isStillWaiting) {
+            // The game started while this player was disconnected
+            await resetDocument();
+            setScreen("drawing");
+          } else if (localDrawingRef.current) {
+            const me = message.room.players.find(
+              (p: RoomPlayer) => p.id === message.playerId,
+            );
+            if (me && !me.submitted) {
+              sendSignalEvent({
+                type: "submitted",
+                roomId: message.room.roomId,
+                playerId: message.playerId,
+              });
+            }
+          }
+        }
       }
 
       if (message.type === "room-updated") {
@@ -278,7 +311,7 @@ const DrawingRoom = () => {
     };
 
     ws.onclose = () => {
-      if (pingIntervalRef.current) {
+      if (socketRef.current === ws && pingIntervalRef.current) {
         clearInterval(pingIntervalRef.current);
         pingIntervalRef.current = null;
       }
@@ -316,6 +349,16 @@ const DrawingRoom = () => {
     setError(reason);
   };
 
+  /** Abandons the current connection without waiting for it to close. */
+  const dropSocket = () => {
+    const ws = socketRef.current;
+    socketRef.current = null; // Makes its close handler a no-op
+    if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+    if (pingIntervalRef.current) clearInterval(pingIntervalRef.current);
+    pingIntervalRef.current = null;
+    ws?.close();
+  };
+
   const rejoinRoom = () => {
     const activeRoom = roomRef.current;
     if (!activeRoom || intentionalDisconnectRef.current) return;
@@ -326,9 +369,16 @@ const DrawingRoom = () => {
       closeRoom("Connection lost. Please start a new room.");
       return;
     }
-    rejoinAttemptsRef.current++;
+    // Being offline in the background must not use up the attempts
+    if (document.visibilityState === "visible") rejoinAttemptsRef.current++;
     if (screenRef.current !== "reveal") setError("Reconnecting...");
     const ws = connectSignal();
+    setTimeout(() => {
+      if (socketRef.current === ws && ws.readyState === WebSocket.CONNECTING) {
+        dropSocket();
+        rejoinRoom();
+      }
+    }, REJOIN_TIMEOUT_MS);
     whenOpen(ws, () =>
       ws.send(
         JSON.stringify({
@@ -566,9 +616,8 @@ const DrawingRoom = () => {
     requestRoom({ type: "join-room", roomId: code });
   };
 
-  const handleReadyClick = () => {
+  const sendReady = () => {
     if (!room || !playerId) return;
-    setLocalReady(true);
     sendSignalEvent({
       type: "signal",
       roomId: room.roomId,
@@ -576,6 +625,12 @@ const DrawingRoom = () => {
       to: getPeerId(playerId),
       signal: { type: "player-ready" },
     });
+  };
+
+  const handleReadyClick = () => {
+    if (!room || !playerId) return;
+    setLocalReady(true);
+    sendReady();
   };
 
   const resetLocalState = () => {
@@ -763,6 +818,18 @@ const DrawingRoom = () => {
     return () => clearTimeout(timer);
   }, [screen, countdown, playerId]);
 
+  // Keep saying "ready", and as host "start", until the server confirms the game began
+  const isStarting = screen === "prompt" && countdown === null;
+  useEffect(() => {
+    if (!localReady || room?.status !== "waiting") return;
+    const timer = setInterval(() => {
+      sendReady();
+      if (isStarting) startGame();
+    }, RESEND_INTERVAL_MS);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [localReady, isStarting, room?.roomId, room?.status, playerId, durationChoice]);
+
   const copyRoomCode = async () => {
     if (!room) return;
     try {
@@ -775,18 +842,19 @@ const DrawingRoom = () => {
   };
 
   const shareInvite = async () => {
-    if (!room) return;
-    const text = `Join my drawing room. Code: ${room.roomId}`;
-    try {
-      if (navigator.share) {
-        await navigator.share({ title: "Draw with Friend", text });
-        return;
-      }
-      await navigator.clipboard.writeText(text);
+    if (!room || isSharingRef.current) return;
+    isSharingRef.current = true;
+    const result = await shareText(
+      "Draw with Friend",
+      `Let's draw together! Open Canvas, tap Draw with Friend and enter room code ${room.roomId}\n\nGet the app: ${PLAY_STORE_URL}`,
+    );
+    isSharingRef.current = false;
+
+    if (result === "copied") {
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
-    } catch {
-      // ignore if user cancels share flow
+    } else if (result === "failed") {
+      setError(`Could not share. Send your friend this code: ${room.roomId}`);
     }
   };
 
@@ -890,13 +958,26 @@ const DrawingRoom = () => {
       if (intentionalDisconnectRef.current) return;
       if (!roomRef.current) return;
 
-      const ws = socketRef.current;
-      if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
-        // Socket is dead — force reconnect immediately
-        socketRef.current = null;
-        if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+      rejoinAttemptsRef.current = 0;
+      const reconnect = () => {
+        dropSocket();
         rejoinRoom();
+      };
+
+      const ws = socketRef.current;
+      if (ws?.readyState !== WebSocket.OPEN) {
+        reconnect();
+        return;
       }
+
+      // The connection may have died while suspended without the app noticing
+      const askedAt = Date.now();
+      ws.send(JSON.stringify({ type: "ping" }));
+      setTimeout(() => {
+        if (socketRef.current === ws && lastMessageAtRef.current < askedAt) {
+          reconnect();
+        }
+      }, PONG_TIMEOUT_MS);
     };
 
     document.addEventListener("visibilitychange", handleVisibility);
