@@ -1,5 +1,4 @@
-import { useEffect, useRef } from "react";
-import useCustomCursor from "../../services/hooks/useCustomCursor";
+import { PointerEvent, useEffect, useRef } from "react";
 import "./DrawingCanvas.scss";
 import { Point } from "../../interfaces/main-canvas/DrawingTool";
 import { chalkDusterTheme } from "../../game-theme/chalk-duster/chalk-duster-theme";
@@ -11,372 +10,232 @@ import BottomToolbar from "../bottom-toolbar/BottomToolbar";
 import PagePreviewer from "../pages-previewer/PagePreviewer";
 import MainMenu from "../main-menu/MainMenu";
 import { useSettings } from "../../services/providers/SettingsProvider";
+import { useAdsSettings } from "../../services/providers/AdsSettingsProvider";
+import { useBackHandler } from "../../services/backButton";
 import DemoInsertImage from "./DemoInsertImage";
+
+const { pen, penStroke, specialEffect } = chalkDusterTheme;
+
+// Sharper than this is not visible in a drawing but slows every snapshot
+const MAX_PIXEL_RATIO = 2;
+
 const DrawingCanvas = () => {
-  // Theme Config
-  // -------
   const { chalkEffect, chalkAnimation, boardConfig } = useSettings();
-  const penSpecialEffect = (
-    canvasContext: CanvasRenderingContext2D,
-    xStart: number,
-    yStart: number,
-    xEnd: number,
-    yEnd: number,
-    strokeSize: number,
-  ) => {
-    currentTheme.specialEffect(
-      canvasContext,
-      xStart,
-      yStart,
-      xEnd,
-      yEnd,
-      strokeSize,
-    );
-  };
-  const currentTheme = chalkDusterTheme;
-  const penStroke = currentTheme.penStroke;
-  const pen = currentTheme.pen;
-  // const eraser = currentTheme.duster;
-  // const boardBackground = currentTheme.board;
-  // -------
-
-  // const [line, setLine] = useState<Line>({ points: [] });
-  const tempLinePoints = useRef<Point[]>([]);
-  const isDrawing = useRef<Boolean>(false);
-  const windowWidth = useRef(window.innerWidth);
-  const windowHeight = useRef(window.innerHeight);
-  // const isLandscape = useRef<Boolean | null>(
-  //   windowWidth.current > windowHeight.current
-  // );
-
-  // const [isDrawing, setIsDrawing] = useState<Boolean>(false);
-  const fancyCursor = useRef<Boolean>(false);
-
+  const { bannerHeight } = useAdsSettings();
+  const { favouriteColorsList, index } = useColorPalette();
   const {
     pages,
-    saveStateToUndoStack,
-    setPages,
+    canDraw,
+    commitCanvas,
+    redrawPage,
     eraserSize,
     isEraser,
     getCanvasContext,
     strokeSize,
     canvasRef,
-    resetCanvas,
-    saveCurrentPage,
     showPreview,
+    setShowPreview,
     showMainMenu,
+    setShowMainMenu,
     isLoading,
     showImageMenu,
+    setShowImageMenu,
   } = useCanvasDataProvider();
 
-  const { favouriteColorsList, index } = useColorPalette();
+  useBackHandler(showImageMenu, () => setShowImageMenu(false));
+  useBackHandler(showPreview, () => setShowPreview(false));
+  useBackHandler(showMainMenu, () => setShowMainMenu(false));
 
-  const clearCircle = (
-    context: CanvasRenderingContext2D,
-    x: number,
-    y: number,
-    radius: number,
-  ) => {
-    context.save(); // Save the current state
-    context.arc(x, y, radius, 0, 2 * Math.PI, false);
-    context.clip();
-    context.clearRect(
-      x - radius - 1,
-      y - radius - 1,
-      radius * 2 + 2,
-      radius * 2 + 2,
-    );
+  const boardRef = useRef<HTMLDivElement>(null);
+  const toolCursorRef = useRef<HTMLDivElement>(null);
+  const eraserCursorRef = useRef<HTMLDivElement>(null);
+  const activePointer = useRef<number | null>(null);
+  const lastPoint = useRef<Point>({ x: 0, y: 0 });
 
-    context.restore(); // Restore state to avoid affecting other drawings
+  const endStroke = () => {
+    if (activePointer.current === null) return;
+    activePointer.current = null;
+    for (const cursor of [toolCursorRef.current, eraserCursorRef.current]) {
+      if (cursor) cursor.style.display = "none";
+    }
+    commitCanvas();
   };
 
+  // Match the canvas to the space available, including after rotation or split screen
   useEffect(() => {
-    const canvasElement = canvasRef.current;
-    if (canvasElement) {
-      const ctx = canvasElement.getContext("2d");
-      const dpr = window.devicePixelRatio || 1;
-      // Reset transform before scaling to prevent compounding if useEffect runs twice
-      ctx?.setTransform(1, 0, 0, 1, 0, 0);
-      ctx?.scale(dpr, dpr);
-    }
-
-    if (pages.length === 0) {
-      setPages([""]);
-    }
-    // saveStateToUndoStack();
-    resetCanvas();
-
-    const handleTouch = (e: TouchEvent) => e.preventDefault();
-
-    if (canvasElement) {
-      canvasElement.addEventListener("touchstart", handleTouch, {
-        passive: false,
-      });
-      canvasElement.addEventListener("touchmove", handleTouch, {
-        passive: false,
-      });
-      canvasElement.addEventListener("touchend", handleTouch, {
-        passive: false,
-      });
-    }
-
-    return () => {
-      if (canvasElement) {
-        canvasElement.removeEventListener("touchstart", handleTouch);
-        canvasElement.removeEventListener("touchmove", handleTouch);
-        canvasElement.removeEventListener("touchend", handleTouch);
-      }
-    };
-  }, []);
-  useEffect(() => {
-    // Don't reset canvas when returning from menu - preserve the drawing
-    // Only reset on initial mount is handled in the first useEffect
-  }, [showPreview, showMainMenu]);
-  const { x, y } = useCustomCursor();
-
-  const draw = (point1: Point, point2: Point) => {
-    const canvasContext = getCanvasContext();
-    if (point1 && canvasContext) {
-      canvasContext.beginPath();
-      canvasContext.moveTo(point1.x, point1.y);
-      canvasContext.lineTo(point2.x, point2.y);
-      if (isEraser) {
-        // canvasContext.strokeStyle = "red";
-        // canvasContext.lineWidth = 1;
-        canvasContext.lineCap = "round" as CanvasLineCap;
-        // canvasContext.clearRect(
-        //   x - eraserSize / 2,
-        //   y - eraserSize / 2,
-        //   eraserSize,
-        //   eraserSize
-        // ); // Erase
-        clearCircle(canvasContext, point1.x, point1.y, eraserSize / 2);
-      } else {
-        canvasContext.strokeStyle = favouriteColorsList[index];
-        canvasContext.lineWidth = strokeSize;
-        canvasContext.lineCap = penStroke.lineCap;
-        canvasContext.stroke();
-        if (chalkEffect)
-          penSpecialEffect(
-            canvasContext,
-            point1.x,
-            point1.y,
-            point2.x,
-            point2.y,
-            strokeSize,
-          );
-      }
-    }
-  };
-
-  const handleMouseDown = (
-    e: MouseEvent | TouchEvent | { clientX: number; clientY: number },
-  ) => {
-    saveStateToUndoStack();
-    const isTouchEvent = "touches" in e;
-    const canvasContext = getCanvasContext();
-    if (!canvasContext) return;
-
-    isDrawing.current = true;
-    const rect = canvasContext.canvas.getBoundingClientRect();
-    const startX = isTouchEvent
-      ? e.touches[0].clientX - rect.left
-      : e.clientX - rect.left;
-    const startY = isTouchEvent
-      ? e.touches[0].clientY - rect.top
-      : e.clientY - rect.top;
-    const point1 = {
-      x: startX - 0.5 * strokeSize,
-      y: startY - 0.5 * strokeSize,
-    };
-    const point2 = { x: startX, y: startY };
-    draw(point1, point2);
-    tempLinePoints.current = [{ x: startX, y: startY }];
-    // addPoint(point2);
-    // setIsDrawing(true);
-  };
-  const handleMouseMove = (
-    e: MouseEvent | TouchEvent | { clientX: number; clientY: number },
-  ) => {
-    const isTouchEvent = "touches" in e;
-    const canvasContext = getCanvasContext();
-    if (!canvasContext) return;
-
-    const rect = canvasContext.canvas.getBoundingClientRect();
-    const startX = isTouchEvent
-      ? e.touches[0].clientX - rect.left
-      : e.clientX - rect.left;
-    const startY = isTouchEvent
-      ? e.touches[0].clientY - rect.top
-      : e.clientY - rect.top;
-    const point = { x: startX, y: startY };
-    if (isDrawing.current) {
-      const lastPoint =
-        tempLinePoints.current[tempLinePoints.current.length - 1];
-      draw(lastPoint, point);
-      // Add the point to the temp line points
-      tempLinePoints.current.push({ ...point });
-      // addPoint(point);
-    }
-  };
-  const handleTouchMove = (e: TouchEvent) => {
-    e.preventDefault(); // Prevent scrolling
+    const board = boardRef.current;
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    if (!board || !canvas) return;
 
-    const rect = canvas.getBoundingClientRect();
-    const touch = e.touches[0];
-    const isOutside =
-      touch.clientX < rect.left ||
-      touch.clientX > rect.right ||
-      touch.clientY < rect.top ||
-      touch.clientY > rect.bottom;
-    isOutside ? handleMouseUp() : handleMouseMove(e);
-  };
-  const handleMouseUp = () => {
-    saveCurrentPage();
-    isDrawing.current = false;
+    const fit = () => {
+      const dpr = Math.min(window.devicePixelRatio || 1, MAX_PIXEL_RATIO);
+      const width = Math.round(board.clientWidth * dpr);
+      const height = Math.round(board.clientHeight * dpr);
+      if (!width || !height) return;
+      if (canvas.width === width && canvas.height === height) return;
+      endStroke();
+      canvas.width = width; // Resizing also clears the canvas
+      canvas.height = height;
+      canvas.getContext("2d")?.setTransform(dpr, 0, 0, dpr, 0, 0);
+      redrawPage();
+    };
+
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(board);
+    return () => observer.disconnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canvasRef, redrawPage]);
+
+  const drawSegment = (from: Point, to: Point) => {
+    const ctx = getCanvasContext();
+    if (!ctx) return;
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(from.x, from.y);
+    ctx.lineTo(to.x, to.y);
+    ctx.lineCap = penStroke.lineCap;
+    if (isEraser) {
+      ctx.globalCompositeOperation = "destination-out";
+      ctx.lineWidth = eraserSize;
+      ctx.stroke();
+    } else {
+      ctx.strokeStyle = favouriteColorsList[index];
+      ctx.lineWidth = strokeSize;
+      ctx.stroke();
+      if (chalkEffect)
+        specialEffect(ctx, from.x, from.y, to.x, to.y, strokeSize);
+    }
+    ctx.restore();
   };
 
+  // Moved directly rather than through state, so a stroke never re-renders the screen
+  const moveCursor = (e: PointerEvent) => {
+    const tool = toolCursorRef.current;
+    if (tool && chalkAnimation) {
+      tool.style.display = "block";
+      tool.style.transform = `translate(${e.clientX}px, ${e.clientY}px)`;
+    }
+    const eraser = eraserCursorRef.current;
+    if (eraser && isEraser) {
+      const offset = eraserSize / 2;
+      eraser.style.display = "block";
+      eraser.style.transform = `translate(${e.clientX - offset}px, ${e.clientY - offset}px)`;
+    }
+  };
+
+  const handlePointerDown = (e: PointerEvent<HTMLCanvasElement>) => {
+    // One finger draws; extra fingers and a resting palm are ignored
+    if (activePointer.current !== null || e.button !== 0) return;
+    if (isLoading || !canDraw()) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    activePointer.current = e.pointerId;
+
+    const rect = e.currentTarget.getBoundingClientRect();
+    const point = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+    drawSegment(point, { x: point.x + 0.1, y: point.y });
+    lastPoint.current = point;
+    moveCursor(e);
+  };
+
+  const handlePointerMove = (e: PointerEvent<HTMLCanvasElement>) => {
+    if (e.pointerId !== activePointer.current) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    // Browsers merge fast movement into one event; the merged points keep curves smooth
+    const merged = e.nativeEvent.getCoalescedEvents?.() ?? [];
+    for (const event of merged.length > 0 ? merged : [e.nativeEvent]) {
+      const point = {
+        x: event.clientX - rect.left,
+        y: event.clientY - rect.top,
+      };
+      drawSegment(lastPoint.current, point);
+      lastPoint.current = point;
+    }
+    moveCursor(e);
+  };
+
+  const handlePointerEnd = (e: PointerEvent<HTMLCanvasElement>) => {
+    if (e.pointerId === activePointer.current) endStroke();
+  };
 
   return (
-    <div className="flex flex-col w-full h-screen relative">
-      {showPreview &&
+    <div
+      className="flex flex-col w-full h-screen relative overflow-hidden"
+      style={{
+        paddingTop: `calc(${bannerHeight}px + var(--safe-area-inset-top, env(safe-area-inset-top, 0px)))`,
+      }}
+    >
+      {showPreview && (
         <div className="absolute inset-0 z-50">
           <PagePreviewer pages={pages} />
         </div>
-      }
-      {/* Absolutely positioned menu overlay */}
+      )}
       {showMainMenu && (
         <div className="absolute inset-0 z-50">
           <MainMenu />
         </div>
       )}
-
-      {/* Canvas - always mounted, never unmounted */}
-      <div className="w-full">
-        {isLoading && (
-          <div className="h-full w-full content-center text-center bg-black text-white text-2xl">
-            Loading...
-          </div>
-        )}
-        <DrawerShell
-          height={450}
-          children={undefined}
-          menu={
-            <div className=" flex flex-col absolute p-2 items-center justify-center w-full h-fit z-10">
-              <div>
-                <ColorPicker />
-              </div>
-            </div>
-          }
-        />
-
-        <div
-          className="flex flex-col m-0 p-0 "
-          onMouseDown={(e) => handleMouseDown(e)}
-          onMouseMove={(e) => {
-            handleMouseMove(e);
-            e.preventDefault();
-            // e.stopPropagation();
-          }}
-          onMouseUp={() => handleMouseUp()}
-          onMouseLeave={() => {
-            handleMouseUp();
-            fancyCursor.current = false;
-          }}
-          onMouseEnter={() => {
-            fancyCursor.current = true;
-          }}
-          onTouchStart={(e: any) => handleMouseDown(e)}
-          onTouchMove={(e: any) => {
-            handleTouchMove(e);
-            e.preventDefault();
-            // e.stopPropagation();
-          }}
-          onTouchEnd={() => handleMouseUp()}
-          onTouchCancel={() => handleMouseUp()}
-        >
-          <div
-            style={{
-              // position: "static",
-              boxShadow: "5px 5px 2px black",
-              borderRadius: "8px",
-              border: "8px solid #bc8c5c",
-              background:
-                boardConfig.type == "image"
-                  ? `url(${boardConfig.board})`
-                  : boardConfig.board,
-              marginTop: 0,
-              // backgroundColor: "red",
-              // backgroundColor: "#274c43",
-              cursor: `none`,
-            }}
-          >
-            {showImageMenu && (
-              <div className=" absolute">
-                <DemoInsertImage
-                  width={windowWidth.current - 16}
-                  height={windowHeight.current - 120}
-                />
-              </div>
-            )}
-            <div>
-              {isEraser && isDrawing.current && (
-                <div
-                  onDrag={(e) => {
-                    e.preventDefault();
-                  }}
-                  onClick={() => { }}
-                  className="fixed border-2 border-white rounded-full"
-                  style={{
-                    position: "fixed",
-                    width: eraserSize,
-                    height: eraserSize,
-                    left: `${x - eraserSize / 2}px`,
-                    top: `${y - eraserSize / 2}px`,
-                  }}
-                />
-              )}
-              {isDrawing.current && (
-                <div
-                  className={`custom-cursor fixed z-10 w-10 h-12 select-none no-drag ${isEraser ? "" : null
-                    } `}
-                  style={{
-                    backgroundImage: `url(${chalkAnimation
-                      ? isEraser
-                        ? "/assets/duster2.png"
-                        : pen
-                      : ""
-                      })`,
-                    backgroundSize: "contain",
-                    backgroundRepeat: "no-repeat",
-                    left: `${x + window.innerWidth * 0.001}px`,
-                    top: `${y + window.innerWidth * 0.001}px`,
-                    cursor: `none`,
-                  }}
-                />
-              )}
-              <canvas
-                id="myCanvas"
-                ref={canvasRef}
-                width={
-                  (windowWidth.current - 16) * (window.devicePixelRatio || 1)
-                }
-                height={
-                  (windowHeight.current - 120) * (window.devicePixelRatio || 1)
-                }
-                style={{
-                  width: `${windowWidth.current - 16}px`,
-                  height: `${windowHeight.current - 120}px`,
-                }}
-              ></canvas>
-            </div>
-          </div>
+      {isLoading && (
+        <div className="absolute inset-0 z-40 flex items-center justify-center bg-black text-white text-2xl">
+          Loading...
         </div>
-        <div className="flex flex-col z-10 w-full">
-          <BottomToolbar />
+      )}
+
+      <DrawerShell
+        height={450}
+        children={undefined}
+        menu={
+          <div className="flex flex-col absolute p-2 items-center justify-center w-full h-fit z-10">
+            <ColorPicker />
+          </div>
+        }
+      />
+
+      {/* The canvas stays mounted under every overlay */}
+      <div
+        className="flex-1 min-h-0 w-full"
+        style={{
+          boxShadow: "5px 5px 2px black",
+          borderRadius: "8px",
+          border: "8px solid #bc8c5c",
+          background:
+            boardConfig.type === "image"
+              ? `url(${boardConfig.board})`
+              : boardConfig.board,
+        }}
+      >
+        <div ref={boardRef} className="relative w-full h-full overflow-hidden">
+          <canvas
+            id="myCanvas"
+            ref={canvasRef}
+            className="absolute inset-0 w-full h-full"
+            style={{ touchAction: "none", cursor: "crosshair" }}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerEnd}
+            onPointerCancel={handlePointerEnd}
+          />
+          {showImageMenu && <DemoInsertImage />}
         </div>
+      </div>
+
+      <div
+        ref={eraserCursorRef}
+        className="fixed top-0 left-0 z-10 hidden border-2 border-white rounded-full pointer-events-none"
+        style={{ width: eraserSize, height: eraserSize }}
+      />
+      <div
+        ref={toolCursorRef}
+        className="fixed top-0 left-0 z-10 hidden w-10 h-12 pointer-events-none select-none"
+        style={{
+          backgroundImage: `url(${isEraser ? "/assets/duster2.png" : pen})`,
+          backgroundSize: "contain",
+          backgroundRepeat: "no-repeat",
+        }}
+      />
+
+      <div className="flex flex-col shrink-0 z-10 w-full">
+        <BottomToolbar />
       </div>
     </div>
   );

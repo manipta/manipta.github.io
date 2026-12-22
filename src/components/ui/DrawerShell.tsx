@@ -1,6 +1,7 @@
 import { Drawer, Box } from "@mui/material";
 import { ReactNode } from "react"; // Adjust the path accordingly
 import { useDrawerShell } from "../../services/providers/DrawerShellProvider";
+import { useBackHandler } from "../../services/backButton";
 
 interface DrawerShellProps {
   menu: ReactNode;
@@ -12,6 +13,7 @@ const drawerHeight = 256; // Height of the drawer
 
 export const DrawerShell = ({ menu, children, height }: DrawerShellProps) => {
   const { isOpen, closeDrawer } = useDrawerShell();
+  useBackHandler(isOpen, closeDrawer);
 
   return (
     <div className="full-max w-full flex overflow-hidden absolute">
@@ -25,7 +27,6 @@ export const DrawerShell = ({ menu, children, height }: DrawerShellProps) => {
         }}
         anchor="bottom" // Position the drawer at the bottom
         sx={{
-          display: { xs: "block", sm: "none" },
           "& .MuiDrawer-paper": {
             boxSizing: "border-box",
             height: height || drawerHeight, // Set height instead of width

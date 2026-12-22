@@ -1,260 +1,222 @@
 import {
   createContext,
   ReactNode,
+  useCallback,
   useContext,
   useEffect,
+  useRef,
   useState,
 } from "react";
-import { Capacitor } from "@capacitor/core";
+import { Capacitor, PluginListenerHandle } from "@capacitor/core";
+import { Dialog } from "@capacitor/dialog";
 import {
   AdMob,
-  BannerAdOptions,
-  BannerAdSize,
+  AdmobConsentStatus,
+  BannerAdPluginEvents,
   BannerAdPosition,
-  RewardAdOptions,
+  BannerAdSize,
+  MaxAdContentRating,
   RewardAdPluginEvents,
 } from "@capacitor-community/admob";
 import {
-  REWARD_AD_FREE_TIME_SECONDS,
-  ADMOB_REWARDED_AD_ID,
   ADMOB_BANNER_AD_ID,
+  ADMOB_REWARDED_AD_ID,
+  IS_TESTING,
 } from "../../constants";
-import { SecureStorage } from "@aparajita/capacitor-secure-storage";
 
-export const AD_COOLDOWN_SECONDS = 1200; // 20 minute cooldown
+const AD_LOAD_TIMEOUT_MS = 15 * 1000;
 
-// Create the context
 const AdsSettingsContext = createContext({
-  adsEnabled: true,
-  adFreeTimeLeft: 0 as number,
-  cooldownTimeLeft: 0 as number,
-  setAdFreeTimeLeft: ((_: number) => { }) as any,
-  startTimer: () => { },
-  stopTimer: () => { },
-  resetTimer: () => { },
-  showRewardedAd: async () => { },
-  setForceHideBanner: ((_: boolean) => { }) as any,
+  showRewardedAd: async (): Promise<boolean> => false,
+  setForceHideBanner: (() => {}) as (hide: boolean) => void,
+  /** Space the banner covers at the top of the screen, in CSS pixels. */
+  bannerHeight: 0,
+  privacyOptionsRequired: false,
+  showPrivacyOptions: async () => {},
 });
 
-// Custom hook to use the AdsSettingsContext
-export const useAdsSettings = () => {
-  const context = useContext(AdsSettingsContext);
-  if (!context) {
-    throw new Error(
-      "useAdsSettings must be used within an AdsSettingsProvider",
-    );
-  }
-  return context;
+export const useAdsSettings = () => useContext(AdsSettingsContext);
+
+const withTimeout = <T,>(promise: Promise<T>, ms: number): Promise<T> => {
+  let timer: ReturnType<typeof setTimeout>;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("Ad timed out")), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 };
 
-// AdsSettingsProvider component
+/** Resolves when the ad closes and rejects if it cannot show, so callers never hang. */
+const showUntilDismissed = async (
+  show: () => Promise<unknown>,
+  dismissedEvent: string,
+  failedEvent: string,
+) => {
+  const handles: PluginListenerHandle[] = [];
+  const listen = AdMob.addListener as unknown as (
+    event: string,
+    callback: (info: unknown) => void,
+  ) => Promise<PluginListenerHandle>;
+  try {
+    let onDismissed = () => {};
+    let onFailed: (reason: unknown) => void = () => {};
+    const finished = new Promise<void>((resolve, reject) => {
+      onDismissed = resolve;
+      onFailed = reject;
+    });
+    handles.push(await listen(dismissedEvent, () => onDismissed()));
+    handles.push(await listen(failedEvent, (info) => onFailed(info)));
+    // show() may settle early or never, so only its failure matters here
+    show().catch(onFailed);
+    await finished;
+  } finally {
+    handles.forEach((handle) => handle.remove());
+  }
+};
+
 const AdsSettingsProvider = ({ children }: { children: ReactNode }) => {
-  const [adsEnabled] = useState(true); // Example state
-  const [adFreeTimeLeft, setAdFreeTimeLeft] = useState<number>(0);
-  const [cooldownTimeLeft, setCooldownTimeLeft] = useState<number>(0);
-  const [isTimerActive, setIsTimerActive] = useState(false);
-  const [isAdMobInitialized, setIsAdMobInitialized] = useState(false);
+  const [isReady, setIsReady] = useState(false);
   const [forceHideBanner, setForceHideBanner] = useState(false);
+  const [loadedBannerHeight, setLoadedBannerHeight] = useState(0);
+  const [privacyOptionsRequired, setPrivacyOptionsRequired] = useState(false);
+  const bannerCreated = useRef(false);
+  const bannerQueue = useRef<Promise<void>>(Promise.resolve());
 
   useEffect(() => {
-    const initializeAds = async () => {
-      if (Capacitor.isNativePlatform()) {
-        try {
-          await AdMob.initialize({});
-          setIsAdMobInitialized(true);
-        } catch (e) {
-          console.error("AdMob init error", e);
+    if (!Capacitor.isNativePlatform()) return;
+    let cancelled = false;
+
+    // Google requires consent before showing ads in the EEA, UK and Switzerland
+    const mayRequestAds = async () => {
+      try {
+        let info = await AdMob.requestConsentInfo({
+          tagForUnderAgeOfConsent: true,
+        });
+        if (
+          info.isConsentFormAvailable &&
+          info.status === AdmobConsentStatus.REQUIRED
+        ) {
+          info = await AdMob.showConsentForm();
         }
+        if (!cancelled) {
+          setPrivacyOptionsRequired(
+            // The plugin does not export this enum
+            String(info.privacyOptionsRequirementStatus) === "REQUIRED",
+          );
+        }
+        return info.canRequestAds;
+      } catch (e) {
+        // Offline, or no consent message has been set up in AdMob
+        console.warn("Consent check unavailable", e);
+        return true;
       }
     };
-    initializeAds();
 
-    const loadAdFreeTime = async () => {
-      const savedTime = await SecureStorage.get("adFreeTime");
-      if (savedTime && savedTime.toString()) {
-        const time = parseInt(savedTime.toString(), 10);
-        setAdFreeTimeLeft(time);
-        if (time > 0) {
-          setIsTimerActive(true);
-        }
-      }
-      const savedCooldown = await SecureStorage.get("adCooldownTime");
-      if (savedCooldown && savedCooldown.toString()) {
-        const cooldown = parseInt(savedCooldown.toString(), 10);
-        setCooldownTimeLeft(cooldown);
-        if (cooldown > 0) {
-          setIsTimerActive(true);
-        }
-      }
+    const start = async () => {
+      if (cancelled || !(await mayRequestAds()) || cancelled) return;
+      // The Play listing targets all ages, including under 13, and the app does not ask
+      // for age. The Families Policy then requires child-safe ads for everyone.
+      await AdMob.initialize({
+        tagForChildDirectedTreatment: true,
+        maxAdContentRating: MaxAdContentRating.General,
+      });
+      if (!cancelled) setIsReady(true);
     };
-    loadAdFreeTime();
-  }, []);
-
-  // Save the remaining time to persistent storage whenever it changes
-  useEffect(() => {
-    SecureStorage.set("adFreeTime", adFreeTimeLeft.toString());
-  }, [adFreeTimeLeft]);
-
-  useEffect(() => {
-    SecureStorage.set("adCooldownTime", cooldownTimeLeft.toString());
-  }, [cooldownTimeLeft]);
-
-  // Start the timer
-  const startTimer = () => {
-    setIsTimerActive(true);
-  };
-
-  useEffect(() => {
-    let intervalId: any;
-    if (isTimerActive) {
-      intervalId = setInterval(() => {
-        setAdFreeTimeLeft((prev) => (prev > 0 ? prev - 1 : 0));
-        setCooldownTimeLeft((prev) => (prev > 0 ? prev - 1 : 0));
-      }, 1000);
-    }
+    start().catch((e) => console.error("AdMob init error", e));
 
     return () => {
-      if (intervalId) clearInterval(intervalId);
+      cancelled = true;
     };
-  }, [isTimerActive]);
+  }, []);
 
-  // Stop timer when both reach zero
   useEffect(() => {
-    if (isTimerActive && adFreeTimeLeft === 0 && cooldownTimeLeft === 0) {
-      setIsTimerActive(false);
-    }
-  }, [adFreeTimeLeft, cooldownTimeLeft, isTimerActive]);
+    if (!isReady) return;
+    const handle = AdMob.addListener(
+      BannerAdPluginEvents.SizeChanged,
+      ({ height }) => setLoadedBannerHeight(height),
+    );
+    return () => {
+      handle.then((h) => h.remove());
+    };
+  }, [isReady]);
 
-  // Stop the timer
-  const stopTimer = () => {
-    setIsTimerActive(false);
-  };
-
-  // Reset the timer
-  const resetTimer = () => {
-    setAdFreeTimeLeft(0);
-    setCooldownTimeLeft(0);
-    setIsTimerActive(false);
-  };
-
-  const formatTimeString = (seconds: number) => {
-    const m = Math.floor(seconds / 60);
-    const s = seconds % 60;
-    if (m > 0 && s > 0) return `${m} minutes and ${s} seconds`;
-    if (m > 0) return `${m} minutes`;
-    return `${s} seconds`;
-  };
-
-  const showRewardedAd = async () => {
-    if (cooldownTimeLeft > 0) {
-      alert(`Please wait ${formatTimeString(cooldownTimeLeft)} before watching another ad.`);
-      return;
-    }
-
-    if (!Capacitor.isNativePlatform()) {
-      alert(
-        `Ads only work on native devices. We will grant you ${formatTimeString(REWARD_AD_FREE_TIME_SECONDS)} of ad-free time anyway for testing!`,
-      );
-      setAdFreeTimeLeft((prev) => prev + REWARD_AD_FREE_TIME_SECONDS);
-      setCooldownTimeLeft(AD_COOLDOWN_SECONDS);
-      startTimer();
-      return;
-    }
-
-    try {
-      const options: RewardAdOptions = {
-        adId: ADMOB_REWARDED_AD_ID,
-        isTesting: true,
-      };
-
-      await AdMob.prepareRewardVideoAd(options);
-
-      let isRewarded = false;
-
-      // Listen for reward (this only fires if the ad is fully watched)
-      const rewardListener = await AdMob.addListener(
-        RewardAdPluginEvents.Rewarded,
-        () => {
-          isRewarded = true;
-          setAdFreeTimeLeft((prev) => prev + REWARD_AD_FREE_TIME_SECONDS);
-        },
-      );
-
-      // Listen for ad dismissal to clean up listeners and apply cooldown
-      const dismissListener = await AdMob.addListener(
-        RewardAdPluginEvents.Dismissed,
-        () => {
-          if (!isRewarded) {
-            alert(
-              "You closed the ad early, so the ad-free reward wasn't granted.",
-            );
-          }
-
-          // Apply cooldown regardless of success to prevent spamming
-          setCooldownTimeLeft(AD_COOLDOWN_SECONDS);
-          startTimer();
-
-          // Cleanup listeners to prevent memory leaks and duplicate rewards
-          rewardListener.remove();
-          dismissListener.remove();
-        },
-      );
-
-      await AdMob.showRewardVideoAd();
-    } catch (e) {
-      console.error("Failed to show rewarded ad", e);
-      alert("Failed to load ad. Please try again later.");
-    }
-  };
-
-  // Banner logic
   useEffect(() => {
-    if (!Capacitor.isNativePlatform() || !isAdMobInitialized) return;
-
-    const manageBanner = async () => {
-      if (adFreeTimeLeft === 0 && !forceHideBanner) {
-        try {
-          // Remove any existing banner first to avoid duplicate-banner errors
-          try {
-            await AdMob.removeBanner();
-          } catch (_) {
-            /* ignore */
-          }
-          const options: BannerAdOptions = {
+    if (!isReady) return;
+    // One at a time: quick open/close of a menu must not reorder show and hide
+    bannerQueue.current = bannerQueue.current
+      .then(async () => {
+        if (forceHideBanner) {
+          if (bannerCreated.current) await AdMob.hideBanner();
+        } else if (bannerCreated.current) {
+          await AdMob.resumeBanner();
+        } else {
+          await AdMob.showBanner({
             adId: ADMOB_BANNER_AD_ID,
             adSize: BannerAdSize.BANNER,
             position: BannerAdPosition.TOP_CENTER,
             margin: 0,
-            isTesting: true,
-          };
-          await AdMob.showBanner(options);
-        } catch (e) {
-          console.error("Banner error", e);
+            isTesting: IS_TESTING,
+          });
+          bannerCreated.current = true;
         }
-      } else {
-        try {
-          await AdMob.hideBanner();
-        } catch (e) {
-          // Ignore hide errors
-        }
-      }
-    };
+      })
+      .catch((e) => console.warn("Banner error", e));
+  }, [isReady, forceHideBanner]);
 
-    manageBanner();
-  }, [adFreeTimeLeft, isAdMobInitialized, forceHideBanner]);
+  const showRewardedAd = useCallback(async (): Promise<boolean> => {
+    if (!Capacitor.isNativePlatform()) return true;
+    let rewarded = false;
+    let rewardListener: PluginListenerHandle | undefined;
+    try {
+      if (!isReady) throw new Error("Ads are not ready");
+      await withTimeout(
+        AdMob.prepareRewardVideoAd({
+          adId: ADMOB_REWARDED_AD_ID,
+          isTesting: IS_TESTING,
+        }),
+        AD_LOAD_TIMEOUT_MS,
+      );
+      rewardListener = await AdMob.addListener(
+        RewardAdPluginEvents.Rewarded,
+        () => {
+          rewarded = true;
+        },
+      );
+      await showUntilDismissed(
+        () => AdMob.showRewardVideoAd(),
+        RewardAdPluginEvents.Dismissed,
+        RewardAdPluginEvents.FailedToShow,
+      );
+    } catch (e) {
+      console.warn("Rewarded ad unavailable", e);
+      return true; // Never lock a feature behind an ad that could not load
+    } finally {
+      rewardListener?.remove();
+    }
+    if (!rewarded) {
+      await Dialog.alert({
+        title: "Ad closed early",
+        message: "Watch the full ad to unlock this.",
+      });
+    }
+    return rewarded;
+  }, [isReady]);
+
+  const showPrivacyOptions = useCallback(async () => {
+    try {
+      await AdMob.showPrivacyOptionsForm();
+    } catch (e) {
+      console.warn("Privacy options unavailable", e);
+    }
+  }, []);
 
   return (
     <AdsSettingsContext.Provider
       value={{
-        adsEnabled,
-        adFreeTimeLeft,
-        cooldownTimeLeft,
-        startTimer,
-        stopTimer,
-        resetTimer,
-        setAdFreeTimeLeft,
         showRewardedAd,
         setForceHideBanner,
+        bannerHeight: forceHideBanner ? 0 : loadedBannerHeight,
+        privacyOptionsRequired,
+        showPrivacyOptions,
       }}
     >
       {children}

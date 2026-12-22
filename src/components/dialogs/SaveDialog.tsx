@@ -1,27 +1,22 @@
 import { useState, useEffect, useRef } from "react";
 import { useSettings } from "../../services/providers/SettingsProvider";
+import { useAdsSettings } from "../../services/providers/AdsSettingsProvider";
 import { MdClose, MdPictureAsPdf, MdColorLens } from "react-icons/md";
 import { Icon } from "@mui/material";
 import { CirclePicker, SketchPicker } from "react-color";
-
-const formatTimestamp = () => {
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = String(now.getMonth() + 1).padStart(2, "0");
-  const day = String(now.getDate()).padStart(2, "0");
-  const hours = String(now.getHours()).padStart(2, "0");
-  const minutes = String(now.getMinutes()).padStart(2, "0");
-  const seconds = String(now.getSeconds()).padStart(2, "0");
-  return `${year}-${month}-${day}_${hours}-${minutes}-${seconds}`;
-};
+import { Capacitor } from "@capacitor/core";
+import { Dialog } from "@capacitor/dialog";
+import { formatTimestamp } from "../../services/pdfFile";
 
 const SaveDialog = ({ saveFunction, closeDialog }: any) => {
   const { boardConfig } = useSettings();
+  const { showRewardedAd } = useAdsSettings();
   const [fileName, setFileName] = useState(formatTimestamp());
   const [bgColor, setBgColor] = useState(
     boardConfig.type === "color" ? boardConfig.board : "#000000",
   );
   const [showPicker, setShowPicker] = useState(false);
+  const [isExporting, setIsExporting] = useState(false);
   const popoverRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -36,9 +31,31 @@ const SaveDialog = ({ saveFunction, closeDialog }: any) => {
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, [showPicker]);
 
-  const handleSave = () => {
-    saveFunction(bgColor, fileName);
-    closeDialog();
+  const handleSave = async () => {
+    if (Capacitor.isNativePlatform()) {
+      const { value } = await Dialog.confirm({
+        title: "Export PDF",
+        message: "Watch a short ad to export your drawing as a PDF?",
+        okButtonTitle: "Watch Ad",
+        cancelButtonTitle: "Cancel",
+      });
+      if (!value) return;
+    }
+
+    setIsExporting(true);
+    try {
+      if (!(await showRewardedAd())) return;
+      await saveFunction(bgColor, fileName);
+      closeDialog();
+    } catch (error) {
+      console.error("Export failed", error);
+      await Dialog.alert({
+        title: "Export failed",
+        message: "The PDF could not be created. Please try again.",
+      });
+    } finally {
+      setIsExporting(false);
+    }
   };
 
   return (
@@ -170,15 +187,24 @@ const SaveDialog = ({ saveFunction, closeDialog }: any) => {
           <div className="flex justify-end gap-3 mt-8">
             <button
               onClick={closeDialog}
-              className="px-5 py-2.5 rounded-xl text-gray-500 hover:bg-gray-800 hover:text-white transition-colors font-medium"
+              disabled={isExporting}
+              className="px-5 py-2.5 rounded-xl text-gray-500 hover:bg-gray-800 hover:text-white transition-colors font-medium disabled:opacity-50"
             >
               Cancel
             </button>
             <button
               onClick={handleSave}
-              className="px-6 py-2.5 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white rounded-xl shadow-lg shadow-blue-500/30 transition-all transform hover:-translate-y-0.5 active:translate-y-0 font-bold"
+              disabled={isExporting}
+              className="px-6 py-2.5 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white rounded-xl shadow-lg shadow-blue-500/30 transition-all transform hover:-translate-y-0.5 active:translate-y-0 font-bold disabled:opacity-50 flex items-center justify-center gap-2"
             >
-              Export
+              {isExporting ? (
+                <>
+                  <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                  <span>Preparing...</span>
+                </>
+              ) : (
+                "Export"
+              )}
             </button>
           </div>
         </div>

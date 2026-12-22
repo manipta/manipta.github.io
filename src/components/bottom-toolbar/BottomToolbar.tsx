@@ -8,6 +8,7 @@ import {
   MdSettings,
   MdImage,
   MdCancel,
+  MdHome,
 } from "react-icons/md";
 import { penSizes } from "../../constants";
 import { ColorPalette, useColorPalette } from "../color-picker/ColorPalette";
@@ -18,8 +19,10 @@ import CancelPresentationIcon from "@mui/icons-material/CancelPresentation";
 import ColorLensTwoToneIcon from "@mui/icons-material/ColorLensTwoTone";
 import FileDownloadRoundedIcon from "@mui/icons-material/FileDownloadRounded";
 import { useDrawerShell } from "../../services/providers/DrawerShellProvider";
+import { useNavigate } from "react-router-dom";
 const BottomToolbar = () => {
   const { openDrawer } = useDrawerShell();
+  const navigate = useNavigate();
 
   const {
     currentPage,
@@ -30,15 +33,12 @@ const BottomToolbar = () => {
     handleSizeChange,
     toggleTool,
     undoRedoStack,
-    setUndoRedoStack,
-    canvasRef,
-    setPages,
-    setCurrentPage,
-    getCanvasContext,
-    clearCanvas,
-    saveStateToUndoStack,
-    loadPage,
-    saveCurrentPage,
+    undo,
+    redo,
+    clearPage,
+    addPage,
+    switchPage,
+    deletePage,
     exportToPDF,
     setShowPreview,
     setShowMainMenu,
@@ -46,158 +46,28 @@ const BottomToolbar = () => {
     showImageMenu,
   } = useCanvasDataProvider();
   const { favouriteColorsList, index } = useColorPalette();
-  // Save the current canvas state
+  const { undoStack, redoStack } = undoRedoStack[currentPage];
 
-  const loadData = (dataURL: string) => {
-    const canvasContext = getCanvasContext();
-    if (!canvasContext) return;
-    if (dataURL) {
-      const img = new Image();
-      img.src = dataURL;
-      img.onload = () => {
-        canvasContext.drawImage(img, 0, 0);
-      };
-    }
-  };
-  const clearScreen = async () => {
+  const confirmClear = async () => {
     const { value } = await Dialog.confirm({
       title: "Clear Screen",
       message: "Are you sure you want to clear the screen?",
       okButtonTitle: "Clear",
       cancelButtonTitle: "Cancel",
     });
-    if (!value) return;
-
-    saveStateToUndoStack();
-    clearCanvas();
-  };
-  const undo = () => {
-    setUndoRedoStack((prev) => {
-      const updatedStack = [...prev];
-      const undoStack = updatedStack[currentPage].undoStack;
-      const redoStack = updatedStack[currentPage].redoStack;
-
-      if (undoStack.length > 0) {
-        const currentState = canvasRef.current?.toDataURL();
-        if (currentState) redoStack.push(currentState);
-
-        const previousState = undoStack.pop();
-        if (previousState) restoreSnapshot(previousState);
-      }
-
-      return updatedStack;
-    });
-    // saveStateToUndoStack();
+    if (value) clearPage();
   };
 
-  const restoreSnapshot = (snapshot: string) => {
-    if (canvasRef.current) {
-      const canvas = canvasRef.current;
-      const ctx = canvas.getContext("2d");
-      if (!ctx) return;
-      const img = new Image();
-      img.src = snapshot;
-      img.onload = () => {
-        // The context has scale(dpr, dpr) applied persistently.
-        // Reset to identity so we can draw at raw physical pixel coords,
-        // then restore the DPR scale for subsequent drawing operations.
-        const dpr = window.devicePixelRatio || 1;
-        ctx.save();
-        ctx.setTransform(1, 0, 0, 1, 0, 0); // reset to identity
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        ctx.restore();
-        // Re-apply DPR scale so normal drawing still works correctly
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      };
-    }
-  };
-  const redo = () => {
-    setUndoRedoStack((prev) => {
-      const updatedStack = [...prev];
-      const undoStack = updatedStack[currentPage].undoStack;
-      const redoStack = updatedStack[currentPage].redoStack;
-
-      if (redoStack.length > 0) {
-        const currentState = canvasRef.current?.toDataURL();
-        if (currentState) undoStack.push(currentState);
-
-        const nextState = redoStack.pop();
-        if (nextState) restoreSnapshot(nextState);
-      }
-
-      return updatedStack;
-    });
-  };
-  const deletePage = async (pageIndex: number) => {
-    // console.log("Deleting page at index:", pageIndex);
-
-    if (pages.length === 1) {
-      alert("Ensures at least one page");
-      return;
-    }
-
+  const confirmDelete = async (pageIndex: number) => {
     const { value } = await Dialog.confirm({
       title: "Delete Page",
       message: `Are you sure you want to delete Page ${pageIndex + 1}?`,
       okButtonTitle: "Delete",
       cancelButtonTitle: "Cancel",
     });
-    if (!value) return;
-
-    // Calculate updated pages and undoRedoStack **before updating state**
-    const updatedPages = pages.filter((_, index) => index !== pageIndex);
-    const updatedUndoRedoStack = undoRedoStack.filter(
-      (_, index) => index !== pageIndex,
-    );
-
-    // Determine the new current page safely
-    const newPageIndex =
-      // Handling edge case when 1st page being deleted
-      currentPage >= pageIndex ? Math.max(0, currentPage - 1) : currentPage;
-    // console.log("New pages:", updatedPages, "New current page:", newPageIndex);
-
-    // Update states
-    setPages(updatedPages);
-    setUndoRedoStack(updatedUndoRedoStack);
-    setCurrentPage(newPageIndex);
-
-    // Load the new page after state updates
-    clearCanvas();
-    loadData(updatedPages[newPageIndex]);
-  };
-  const addNewPage = () => {
-    saveCurrentPage();
-
-    setPages((prev) => [...prev, ""]); // Add new blank page
-    setUndoRedoStack((prev) => [...prev, { undoStack: [], redoStack: [] }]); // Add new undo/redo stack
-    setCurrentPage(pages.length); // Switch to the new page
-    clearCanvas();
+    if (value) deletePage(pageIndex);
   };
 
-  const switchPage = (pageIndex: number) => {
-    saveCurrentPage(); // Save the current page before switching
-    setCurrentPage(pageIndex);
-    loadPage(pageIndex); // Load the selected page
-  };
-  // const addPageAtPosition = (position: number) => {
-  //   saveStateToUndoStack(); // Save the current page state before modifying
-
-  //   setPages((prevPages: string[]) => {
-  //     const newPages = [...prevPages];
-  //     newPages.splice(position, 0, ""); // Insert a blank page at the desired position
-  //     return newPages;
-  //   });
-
-  //   setUndoRedoStack((prevStacks: UndoRedoStack[]) => {
-  //     const newStacks = [...prevStacks];
-  //     newStacks.splice(position, 0, { undoStack: [], redoStack: [] }); // Add a fresh undo/redo stack
-  //     return newStacks;
-  //   });
-
-  //   setCurrentPage(position); // Switch to the newly added page
-  //   clearCanvas();
-  // };
   return (
     <div className="tools flex flex-col p-2 mx-auto bg-gray-900/85 backdrop-blur-md rounded-2xl shadow-2xl border border-gray-700 min-w-fit mb-2 ">
       {/* Row 1: Page Controls & Canvas Actions */}
@@ -263,7 +133,7 @@ const BottomToolbar = () => {
                     onClick={(e) => {
                       e.stopPropagation();
                       e.preventDefault();
-                      deletePage(index);
+                      confirmDelete(index);
                     }}
                     sx={{ padding: 0, color: "#F87171" }} // Light red
                   >
@@ -276,7 +146,7 @@ const BottomToolbar = () => {
         </Select>
 
         <IconButton
-          onClick={addNewPage}
+          onClick={addPage}
           className="!text-green-400 transition-transform hover:scale-110"
         >
           <MdNoteAdd size={22} />
@@ -324,8 +194,8 @@ const BottomToolbar = () => {
           }}
           MenuProps={{
             PaperProps: {
-              sx: { maxHeight: 300, background: "#1f2937" }
-            }
+              sx: { maxHeight: 300, background: "#1f2937" },
+            },
           }}
           value={isEraser ? eraserSize / 10 : strokeSize}
           onChange={handleSizeChange}
@@ -335,7 +205,9 @@ const BottomToolbar = () => {
                 style={{
                   width: val,
                   height: val,
-                  backgroundColor: isEraser ? "white" : favouriteColorsList[index] || "white",
+                  backgroundColor: isEraser
+                    ? "white"
+                    : favouriteColorsList[index] || "white",
                   borderRadius: "50%",
                 }}
               ></div>
@@ -343,7 +215,11 @@ const BottomToolbar = () => {
           }}
         >
           {penSizes.map((size, idx) => (
-            <MenuItem key={idx} value={size} className="hover:bg-gray-700 flex justify-center">
+            <MenuItem
+              key={idx}
+              value={size}
+              className="hover:bg-gray-700 flex justify-center"
+            >
               <div
                 style={{
                   width: size * 1.5,
@@ -357,30 +233,28 @@ const BottomToolbar = () => {
         </Select>
 
         <IconButton
-          onClick={() => clearScreen()}
+          onClick={() => confirmClear()}
           className="!text-red-400 transition-transform hover:scale-110"
         >
           <CancelPresentationIcon sx={{ rotate: "90deg", fontSize: 22 }} />
         </IconButton>
 
-
-        {/* <IconButton
-          className="!text-red-400 transition-transform hover:scale-110"
-          onClick={() => deletePage(currentPage)}
+        <IconButton
+          onClick={exportToPDF}
+          sx={{ color: "#38BDF8" }} // Sky blue
+          className="transition-transform hover:scale-110"
         >
-          <MdDelete size={22} />
-        </IconButton> */}
-
+          <FileDownloadRoundedIcon fontSize="small" />
+        </IconButton>
       </div>
 
       <div className="w-full h-px bg-gray-700/60 my-0.5"></div>
 
       {/* Row 2: Drawing Tools & Misc */}
       <div className="row2 flex flex-wrap justify-center items-center gap-1 sm:gap-2">
-
         <IconButton
           className="tool transition-transform hover:scale-110"
-          disabled={undoRedoStack[currentPage].undoStack.length === 0}
+          disabled={undoStack.length === 0}
           onClick={undo}
           sx={{ color: "#60A5FA", "&:disabled": { color: "#4B5563" } }}
         >
@@ -389,13 +263,12 @@ const BottomToolbar = () => {
 
         <IconButton
           className="transition-transform hover:scale-110"
-          disabled={undoRedoStack[currentPage].redoStack.length === 0}
+          disabled={redoStack.length === 0}
           onClick={redo}
           sx={{ color: "#60A5FA", "&:disabled": { color: "#4B5563" } }}
         >
           <MdRedo size={22} />
         </IconButton>
-
 
         <div className="w-px h-6 bg-gray-600 mx-1 hidden sm:block"></div>
 
@@ -417,13 +290,6 @@ const BottomToolbar = () => {
         >
           {showImageMenu ? <MdCancel size={22} /> : <MdImage size={22} />}
         </IconButton>
-        <IconButton
-          onClick={async () => await exportToPDF()}
-          sx={{ color: "#38BDF8" }} // Sky blue
-          className="transition-transform hover:scale-110"
-        >
-          <FileDownloadRoundedIcon fontSize="small" />
-        </IconButton>
 
         <IconButton
           onClick={() => setShowMainMenu(true)}
@@ -433,7 +299,17 @@ const BottomToolbar = () => {
           <MdSettings size={22} />
         </IconButton>
 
+        <div className="w-px h-6 bg-gray-600 mx-1 hidden sm:block"></div>
 
+        <IconButton
+          onClick={() => {
+            navigate("/");
+          }}
+          sx={{ color: "#F87171" }} // Light red
+          className="transition-transform hover:scale-110"
+        >
+          <MdHome size={22} />
+        </IconButton>
       </div>
     </div>
   );

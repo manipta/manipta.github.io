@@ -8,6 +8,7 @@ import React, {
 import Dialog from "@mui/material/Dialog";
 import { IconButton } from "@mui/material";
 import { MdClose } from "react-icons/md";
+import { useBackHandler } from "../backButton";
 
 const DialogServiceContext = React.createContext({
   openDialog: (
@@ -42,6 +43,8 @@ const DialogProvider = ({ children }: { children: ReactNode }) => {
     setContent(null);
     setOpen(false);
   };
+
+  useBackHandler(open, () => closeDialog());
 
   return (
     <DialogServiceContext.Provider value={{ openDialog, closeDialog }}>

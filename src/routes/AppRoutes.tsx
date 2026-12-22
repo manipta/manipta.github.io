@@ -23,16 +23,10 @@ const AppRoutes = () => {
       <Route
         path="/*"
         element={
-          !isAuthenticated ? <UnAuthenticatedRoutes /> : <Navigate to="/" />
-        }
-      />
-      <Route
-        path="/"
-        element={
           isAuthenticated ? (
             <AuthenticatedRoutes userType={userType} />
           ) : (
-            <Navigate to="/" />
+            <UnAuthenticatedRoutes />
           )
         }
       />

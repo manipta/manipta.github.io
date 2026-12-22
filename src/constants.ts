@@ -20,15 +20,17 @@ export enum UserType {
 }
 
 export const APP_NAME = "Canvas";
-export const STORAGE_FOLDER_NAME = APP_NAME ?? "SimpleBlackBoard";
+export const STORAGE_FOLDER_NAME = APP_NAME ?? "Canvas";
 
 export const REWARD_AD_FREE_TIME_SECONDS = 600; // 10 minutes
-export const ADMOB_REWARDED_AD_ID = "ca-app-pub-3940256099942544/5224354917"; // Google Test ID
-export const ADMOB_BANNER_AD_ID = "ca-app-pub-3940256099942544/6300978111"; // Google Test ID
-export const ADMOB_INTERSTITIAL_AD_ID = "ca-app-pub-3940256099942544/1033173712"; // Google Test ID
+export const IS_TESTING = false; // Set to false to use real ads in production
 
-// Height reserved at the bottom of the screen for the AdMob banner (dp ≈ px on most devices)
-export const BANNER_HEIGHT_PX = 60;
+export const ADMOB_REWARDED_AD_ID = IS_TESTING
+  ? "ca-app-pub-3940256099942544/5224354917"
+  : "ca-app-pub-3128894415049225/7918183348";
+export const ADMOB_BANNER_AD_ID = IS_TESTING
+  ? "ca-app-pub-3940256099942544/6300978111"
+  : "ca-app-pub-3128894415049225/2489157450";
 
 export const penSizes = [2, 4, 8, 12, 16]; // Pen sizes in pixels
 

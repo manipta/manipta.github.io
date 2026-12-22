@@ -8,14 +8,14 @@ const SinglePage = ({
   pageData: string;
   index: number;
 }) => {
-  const { setCurrentPage, setShowPreview } = useCanvasDataProvider();
+  const { switchPage, setShowPreview } = useCanvasDataProvider();
   const { boardConfig } = useSettings();
 
   return (
     <div
       className="group flex flex-col items-center bg-gray-800/40 backdrop-blur-md rounded-2xl border border-gray-700/50 shadow-lg w-[45%] max-w-[300px] min-w-[140px] overflow-hidden cursor-pointer transform transition-all duration-300 hover:scale-105 hover:shadow-blue-500/20 hover:border-blue-500/50"
       onClick={() => {
-        setCurrentPage(index);
+        switchPage(index);
         setShowPreview(false);
       }}
     >

@@ -4,7 +4,7 @@ import { useCanvasDataProvider } from "../../services/providers/CanvasDataProvid
 import { useSettings } from "../../services/providers/SettingsProvider";
 import { useAdsSettings } from "../../services/providers/AdsSettingsProvider";
 import BgColorChoice from "./BgColorChoice";
-import { MdChevronLeft, MdChevronRight, MdSettings, MdColorLens, MdFolder, MdStar, MdApps } from "react-icons/md";
+import { MdChevronLeft, MdChevronRight, MdSettings, MdColorLens, MdFolder, MdApps } from "react-icons/md";
 import { useState, useEffect } from "react";
 
 export interface BoardColorConfig {
@@ -25,7 +25,8 @@ const MainMenu = () => {
     boardConfig,
     setBoardConfig,
   } = useSettings();
-  const { adFreeTimeLeft, cooldownTimeLeft, showRewardedAd, setForceHideBanner } = useAdsSettings();
+  const { setForceHideBanner, privacyOptionsRequired, showPrivacyOptions } =
+    useAdsSettings();
   const [open, setOpen] = useState(false);
 
   useEffect(() => {
@@ -33,16 +34,9 @@ const MainMenu = () => {
     return () => setForceHideBanner(false);
   }, [setForceHideBanner]);
 
-  const formatTime = (seconds: number) => {
-    const m = Math.floor(seconds / 60);
-    const s = seconds % 60;
-    if (m > 0) return `${m}m ${s < 10 ? '0' : ''}${s}s`;
-    return `${s}s`;
-  };
-
   return (
     <div
-      className="w-full min-h-screen bg-gradient-to-b from-gray-900 to-black text-gray-100 flex flex-col items-center overflow-y-auto pb-12 font-sans"
+      className="w-full h-full bg-gradient-to-b from-gray-900 to-black text-gray-100 flex flex-col items-center overflow-y-auto pb-12 font-sans"
       onClick={() => {
         if (open) setOpen(false);
       }}
@@ -147,41 +141,9 @@ const MainMenu = () => {
           </div>
         </div>
 
-        {/* Section: Premium & Extras */}
+        {/* Section: Extras */}
         <div className="bg-gray-800/50 backdrop-blur-md rounded-2xl border border-gray-700/50 overflow-hidden shadow-lg mt-2">
           <div className="flex flex-col">
-            <div
-              className={`flex justify-between items-center p-5 px-6 border-b border-gray-700/30 transition-all group ${
-                cooldownTimeLeft > 0 ? "opacity-50 cursor-not-allowed" : "hover:bg-gray-700/40 cursor-pointer"
-              }`}
-              onClick={() => {
-                if (cooldownTimeLeft === 0) showRewardedAd();
-              }}
-            >
-              <div className="flex items-center gap-4">
-                <div className={`p-3 bg-amber-500/20 text-amber-400 rounded-xl ${cooldownTimeLeft === 0 ? "group-hover:scale-110" : ""} transition-transform`}>
-                  <MdStar size={28} />
-                </div>
-                <div>
-                  <div className="text-lg font-bold text-amber-400">Unlock Premium</div>
-                  <div className="text-sm text-gray-400 mt-1">
-                    Watch a short ad for 10 mins of ad-free drawing!
-                    {adFreeTimeLeft > 0 && (
-                      <span className="ml-1 text-amber-300 font-semibold block sm:inline">
-                        (Ad-free: {formatTime(adFreeTimeLeft)})
-                      </span>
-                    )}
-                    {cooldownTimeLeft > 0 && (
-                      <span className="ml-1 text-red-400 font-semibold block sm:inline">
-                        (Wait: {formatTime(cooldownTimeLeft)})
-                      </span>
-                    )}
-                  </div>
-                </div>
-              </div>
-              <MdChevronRight size={32} className="text-gray-500 group-hover:text-white transition-colors" />
-            </div>
-
             <div
               className="flex justify-between items-center p-5 px-6 hover:bg-gray-700/40 cursor-pointer transition-all group"
               onClick={() => window.open("https://www.secretnotes.in", "_blank")}
@@ -199,6 +161,15 @@ const MainMenu = () => {
             </div>
           </div>
         </div>
+
+        {privacyOptionsRequired && (
+          <button
+            className="w-full py-4 !bg-gray-800/50 border border-gray-700/50 rounded-2xl text-gray-200"
+            onClick={showPrivacyOptions}
+          >
+            Ad privacy choices
+          </button>
+        )}
 
         {/* Footer Action */}
         <button
